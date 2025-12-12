@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Multiplayer Games Hub</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Multiplayer Games Hub</h1>
+      <p>Select a game and create a room - share the link or QR to let friends join.</p>
+    </header>
+
+    <main>
+      <section class="games-grid">
+        <article class="card">
+          <h2>Create Lobby</h2>
+          <p>Create a lobby that holds up to 20 players. Host will pick the game when ready.</p>
+          <button id="create-lobby" class="create-btn">Create Lobby</button>
+        </article>
+
+        <article class="card">
+          <h2>Join by Link</h2>
+          <p>If you have a room link, open the page and join using the prompt.</p>
+        </article>
+      </section>
+
+      <section id="room-area" class="hidden">
+        <div id="room-info" class="panel"></div>
+        <div id="controls" class="panel"></div>
+        <div id="game-area" class="panel"></div>
+      </section>
+    </main>
+
+    <footer>
+      <small>Starter app - extend rules & UI as needed.</small>
+    </footer>
+  </div>
+
+<script>
+const socket = io();
+const createLobbyBtn = document.getElementById('create-lobby');
+const roomArea = document.getElementById('room-area');
+const roomInfo = document.getElementById('room-info');
+const controls = document.getElementById('controls');
+const gameArea = document.getElementById('game-area');
+
+let currentRoom = null;
+let currentGame = null;
+let myName = 'Player-' + Math.floor(Math.random()*1000);
+let amHost = false;
+
+createLobbyBtn.addEventListener('click', async () => {
+  const name = prompt('Enter your name (you will be host)', myName) || myName;
+  myName = name;
+  socket.emit('createRoom', { name }, ({ roomId }) => {
+    currentRoom = roomId;
+    amHost = true;
+    showRoom(roomId, null);
+  });
+});
+
+function showRoom(roomId, game) {
+  roomArea.classList.remove('hidden');
+  currentGame = game;
+  roomInfo.innerHTML = `<h3>Room: ${roomId}</h3>`;
+  const joinUrl = `${location.origin}/?join=${roomId}`;
+  const qrSrc = `https://chart.googleapis.com/chart?chs=200x200&cht=qr&chl=${encodeURIComponent(joinUrl)}`;
+  controls.innerHTML = `
+    <div class="panel-block">
+      <p>Share this link:</p>
+      <input readonly value="${joinUrl}" />
+      <p>Or scan QR:</p>
+      <img src="${qrSrc}" alt="qr" />
+    </div>
+    <div class="panel-block" id="host-controls"></div>
+    <div class="panel-block">
+      <button id="leave-btn">Leave Room</button>
+    </div>
+  `;
+  document.getElementById('leave-btn').onclick = () => {
+    socket.emit('leaveRoom', {}, () => {
+      roomArea.classList.add('hidden');
+      currentRoom = null;
+      currentGame = null;
+      amHost = false;
+    });
+  };
+  renderHostControls();
+}
+
+function renderHostControls() {
+  const hc = document.getElementById('host-controls');
+  if (!hc) return;
+  if (!amHost) { hc.innerHTML = '<p>Waiting for host to start the game...</p>'; return; }
+  hc.innerHTML = `
+    <label>Select Game to Start:</label>
+    <select id="game-select">
+      <option value="">-- choose --</option>
+      <option value="housie">Housie</option>
+      <option value="snake">Snake & Ladder</option>
+      <option value="uno">UNO</option>
+      <option value="ludo">Ludo</option>
+    </select>
+    <button id="start-game">Start Game</button>
+    <p class="muted">Max players: 20</p>
+  `;
+  document.getElementById('start-game').onclick = () => {
+    const sel = document.getElementById('game-select').value;
+    if (!sel) return alert('Choose a game');
+    socket.emit('selectGame', { roomId: currentRoom, game: sel }, (res) => {
+      if (res && res.error) return alert(res.error);
+      currentGame = sel;
+      setupGameUI(sel);
+    });
+  };
+}
+
+window.addEventListener('load', () => {
+  const params = new URLSearchParams(location.search);
+  const join = params.get('join');
+  if (join) {
+    const name = prompt('Enter your name to join', myName) || myName;
+    myName = name;
+    socket.emit('joinRoom', { roomId: join, name }, (res) => {
+      if (res && res.error) return alert(res.error);
+      currentRoom = join;
+      amHost = false;
+      roomArea.classList.remove('hidden');
+    });
+  }
+});
+
+socket.on('roomUpdate', (room) => {
+  if (!room) return;
+  currentGame = currentGame || room.game;
+  amHost = room.hostId === socket.id;
+  roomInfo.innerHTML = `<h3>Room: ${currentRoom} ${room.game ? ' - ' + room.game : ''}</h3><ul>` +
+    room.players.map(p => `<li>${p.name}${p.id === socket.id ? ' (you)' : ''}${p.id === room.hostId ? ' (host)' : ''}</li>`).join('') + `</ul>`;
+  renderHostControls();
+  if (room.game) setupGameUI(room.game);
+});
+
+socket.on('gameEvent', (ev) => {
+  if (!ev) return;
+  const el = document.createElement('div');
+  el.className = 'event';
+  el.textContent = JSON.stringify(ev);
+  gameArea.prepend(el);
+});
+
+function setupGameUI(game) {
+  gameArea.innerHTML = '';
+  if (game === 'snake') {
+    gameArea.innerHTML = `
+      <div id="snake-controls">
+        <button id="roll-btn">Roll Dice</button>
+        <div id="snake-board"></div>
+      </div>
+    `;
+    document.getElementById('roll-btn').onclick = () => socket.emit('gameEvent', { type: 'roll' });
+  } else if (game === 'housie') {
+    gameArea.innerHTML = `<div><button id="draw-btn">Draw Number</button><div id="drawn-list"></div></div>`;
+    document.getElementById('draw-btn').onclick = () => socket.emit('gameEvent', { type: 'draw' });
+  } else if (game === 'uno') {
+    gameArea.innerHTML = `<p>UNO UI coming soon.</p>`;
+  } else if (game === 'ludo') {
+    gameArea.innerHTML = `<p>Ludo UI coming soon.</p>`;
+  } else {
+    gameArea.innerHTML = `<p>Game scaffold loaded. Implement rules & UI for ${game}.</p>`;
+  }
+}
+</script>
+
+</body>
+</html>
